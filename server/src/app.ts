@@ -4,6 +4,7 @@ import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
+import workspaceRoutes from "./modules/workspaces/workspace.routes.js";
 
 import { env } from "./config/env.js";
 import healthRoutes from "./routes/health.routes.js";
@@ -68,6 +69,8 @@ app.get("/", (_req, res) => {
 app.use("/api", apiLimiter);
 app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/health", healthRoutes);
+
+app.use("/api/workspaces", workspaceRoutes);
 
 app.use((_req, _res, next) => {
   next(new AppError("Route not found", 404));
