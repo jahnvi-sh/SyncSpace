@@ -1,5 +1,6 @@
 
 import { Prisma } from "../../../generated/prisma/client.js";
+import { emitToWorkspace, emitToUser } from "../../realtime/socket.js";
 import { NotificationType, WorkspaceRole } from "../../../generated/prisma/enums.js";
 
 import { prisma } from "../../config/database.js";
@@ -171,8 +172,8 @@ export async function createComment(
 ) {
   const access = await getTaskAccess(taskId, userId);
 
-  return prisma.$transaction(async (tx: TransactionClient) => {
-    const comment = await tx.comment.create({
+  const comment = await prisma.$transaction(async (tx: TransactionClient) => {
+    const createdComment = await tx.comment.create({
       data: {
         content: input.content,
         taskId,
@@ -186,7 +187,7 @@ export async function createComment(
       actorId: userId,
       action: "COMMENT_CREATED",
       entityType: "COMMENT",
-      entityId: comment.id,
+      entityId: createdComment.id,
       details: `Commented on task "${access.taskTitle}"`
     });
 
@@ -196,11 +197,35 @@ export async function createComment(
       userId,
       taskId,
       access.taskTitle,
-      comment.id
+      createdComment.id
     );
 
-    return comment;
+    return createdComment;
   });
+
+  emitToWorkspace("comment:created", {
+    workspaceId: access.workspaceId,
+    data: comment
+  });
+
+  const recipients = [...new Set([
+    access.creatorId,
+    access.assigneeId
+  ])].filter(
+    (recipient): recipient is string =>
+      recipient !== null && recipient !== userId
+  );
+
+  for (const recipientId of recipients) {
+    emitToUser(recipientId, "notification:created", {
+      type: NotificationType.COMMENT_ADDED,
+      title: "New task comment",
+      message: `A new comment was added to "${access.taskTitle}"`,
+      link: `/tasks/${taskId}?comment=${comment.id}`
+    });
+  }
+
+  return comment;
 }
 
 export async function getTaskComments(
@@ -254,8 +279,8 @@ export async function updateComment(
     );
   }
 
-  return prisma.$transaction(async (tx: TransactionClient) => {
-    const comment = await tx.comment.update({
+  const comment = await prisma.$transaction(async (tx: TransactionClient) => {
+    const updatedComment = await tx.comment.update({
       where: { id: commentId },
       data: { content: input.content },
       select: commentSelect
@@ -270,8 +295,15 @@ export async function updateComment(
       details: `Updated a comment on task "${access.taskTitle}"`
     });
 
-    return comment;
+    return updatedComment;
   });
+
+  emitToWorkspace("comment:updated", {
+    workspaceId: access.workspaceId,
+    data: comment
+  });
+
+  return comment;
 }
 
 export async function deleteComment(
@@ -291,7 +323,7 @@ export async function deleteComment(
     );
   }
 
-  return prisma.$transaction(async (tx: TransactionClient) => {
+  const result = await prisma.$transaction(async (tx: TransactionClient) => {
     await createActivity(tx, {
       workspaceId: access.workspaceId,
       actorId: userId,
@@ -310,6 +342,13 @@ export async function deleteComment(
       message: "Comment deleted successfully"
     };
   });
+
+  emitToWorkspace("comment:deleted", {
+    workspaceId: access.workspaceId,
+    data: result
+  });
+
+  return result;
 }
 
 export async function getNotifications(

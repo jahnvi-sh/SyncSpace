@@ -1,7 +1,11 @@
-
 import { prisma } from "../../config/database.js";
 import { AppError } from "../../utils/app-error.js";
 import type { Prisma } from "../../../generated/prisma/client.js";
+import {
+  emitToWorkspace,
+  emitToUser,
+  removeUserFromWorkspace
+} from "../../realtime/socket.js";
 import type {
   CreateWorkspaceInput,
   UpdateWorkspaceInput,
@@ -168,8 +172,8 @@ export async function updateWorkspace(
 ) {
   await requireAdmin(workspaceId, userId);
 
-  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const workspace = await tx.workspace.update({
+  const workspace = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const updatedWorkspace = await tx.workspace.update({
       where: {
         id: workspaceId
       },
@@ -187,8 +191,15 @@ export async function updateWorkspace(
       }
     });
 
-    return workspace;
+    return updatedWorkspace;
   });
+
+  emitToWorkspace("workspace:updated", {
+    workspaceId,
+    data: workspace
+  });
+
+  return workspace;
 }
 
 export async function deleteWorkspace(
@@ -203,6 +214,11 @@ export async function deleteWorkspace(
     }
   });
 
+  emitToWorkspace("workspace:deleted", {
+    workspaceId,
+    data: { workspaceId, deletedBy: userId }
+  });
+
   return {
     message: "Workspace deleted successfully"
   };
@@ -213,7 +229,7 @@ export async function addWorkspaceMember(
   userId: string,
   input: AddMemberInput
 ) {
-  const actor = await requireAdmin(workspaceId, userId);
+  await requireAdmin(workspaceId, userId);
 
   const newUser = await prisma.user.findUnique({
     where: {
@@ -249,8 +265,8 @@ export async function addWorkspaceMember(
     );
   }
 
-  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const member = await tx.workspaceMember.create({
+  const member = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const createdMember = await tx.workspaceMember.create({
       data: {
         workspaceId,
         userId: newUser.id,
@@ -273,7 +289,7 @@ export async function addWorkspaceMember(
         actorId: userId,
         action: "MEMBER_ADDED",
         entityType: "WORKSPACE_MEMBER",
-        entityId: member.id,
+        entityId: createdMember.id,
         details: `Added ${newUser.email} to the workspace`
       }
     });
@@ -287,8 +303,22 @@ export async function addWorkspaceMember(
       }
     });
 
-    return member;
+    return createdMember;
   });
+
+  emitToWorkspace("member:added", {
+    workspaceId,
+    data: member
+  });
+
+  emitToUser(newUser.id, "notification:created", {
+    type: "MEMBER_ADDED",
+    title: "Added to workspace",
+    message: "You were added to a workspace",
+    link: `/workspaces/${workspaceId}`
+  });
+
+  return member;
 }
 
 export async function updateMemberRole(
@@ -317,8 +347,8 @@ export async function updateMemberRole(
     );
   }
 
-  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const updated = await tx.workspaceMember.update({
+  const updated = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const updatedMember = await tx.workspaceMember.update({
       where: {
         id: memberId
       },
@@ -338,8 +368,19 @@ export async function updateMemberRole(
       }
     });
 
-    return updated;
+    return updatedMember;
   });
+
+  emitToWorkspace("member:role-updated", {
+    workspaceId,
+    data: {
+      memberId,
+      userId: member.userId,
+      role: updated.role
+    }
+  });
+
+  return updated;
 }
 
 export async function removeWorkspaceMember(
@@ -391,6 +432,13 @@ export async function removeWorkspaceMember(
         details: "Removed a member from the workspace"
       }
     });
+  });
+
+  await removeUserFromWorkspace(workspaceId, member.userId);
+
+  emitToWorkspace("member:removed", {
+    workspaceId,
+    data: { memberId, userId: member.userId }
   });
 
   return {
